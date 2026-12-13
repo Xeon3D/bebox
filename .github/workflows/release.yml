@@ -195,12 +195,9 @@ jobs:
         run: |
           app=build/src/qt/BeBox.app
           # the application icon
-          mkdir bebox.iconset
-          for size in 16 32 128 256; do
-            sips -z $size $size packaging/bebox.png \
-              --out bebox.iconset/icon_${size}x${size}.png >/dev/null
-          done
-          iconutil -c icns bebox.iconset -o "$app/Contents/Resources/BeBox.icns"
+          mkdir -p "$app/Contents/Resources"
+          sips -s format icns packaging/bebox.png \
+            --out "$app/Contents/Resources/BeBox.icns" >/dev/null
           plutil -replace CFBundleIconFile -string BeBox "$app/Contents/Info.plist"
           # the tools in the bundle too, so that macdeployqt gives them
           # their libraries
