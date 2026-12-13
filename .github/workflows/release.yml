@@ -5,8 +5,9 @@
 #            they need
 #   Linux    BeBox-VERSION-linux-x86_64.tar.gz: the Qt application as an
 #            AppImage, bebox-headless and bebox-img
-#   macOS    BeBox-VERSION-macos-ARCH.zip (arm64, x86_64): BeBox.app with Qt and the
-#            libraries inside, bebox-headless and bebox-img
+#   macOS    BeBox-VERSION-macos-arm64.zip: BeBox.app with Qt and the
+#            libraries inside, bebox-headless and bebox-img (Apple
+#            silicon only: Homebrew no longer supports Intel Macs)
 #
 # Run by hand (Actions > Packages > Run workflow) for the packages as
 # workflow artifacts. Pushing a tag v* also attaches them to a draft
@@ -168,19 +169,11 @@ jobs:
           archive: false
 
   macos:
-    name: macOS (${{ matrix.arch }})
+    name: macOS (arm64)
     needs: version
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - arch: arm64
-            runner: macos-latest
-          - arch: x86_64
-            runner: macos-15-intel
-    runs-on: ${{ matrix.runner }}
+    runs-on: macos-latest
     env:
-      PACKAGE: BeBox-${{ needs.version.outputs.name }}-macos-${{ matrix.arch }}
+      PACKAGE: BeBox-${{ needs.version.outputs.name }}-macos-arm64
     steps:
       - uses: actions/checkout@v6
       - name: Install packages
