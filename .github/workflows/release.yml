@@ -11,7 +11,8 @@
 #
 # Run by hand (Actions > Packages > Run workflow) for the packages as
 # workflow artifacts. Pushing a tag v* also attaches them to a draft
-# release of that tag, to look over and publish by hand.
+# release of that tag, to look over and publish by hand, or to the
+# release of that tag if there is one already.
 
 name: Packages
 
@@ -233,10 +234,17 @@ jobs:
         with:
           path: packages
           merge-multiple: true
-      - name: Create the draft
+      - name: Create the draft or add to the release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: >-
-          gh release create "$GITHUB_REF_NAME" packages/*
-          --repo "$GITHUB_REPOSITORY" --draft --title "BeBox ${GITHUB_REF_NAME#v}"
-          --generate-notes
+        run: |
+          # a release made by hand on GitHub makes its tag too, which
+          # brings this run: then the packages go into that release
+          if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" packages/* \
+              --repo "$GITHUB_REPOSITORY" --clobber
+          else
+            gh release create "$GITHUB_REF_NAME" packages/* \
+              --repo "$GITHUB_REPOSITORY" --draft \
+              --title "BeBox ${GITHUB_REF_NAME#v}" --generate-notes
+          fi
