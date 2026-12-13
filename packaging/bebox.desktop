@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=BeBox
+GenericName=BeBox Emulator
+Comment=Emulator for the Be Inc. BeBox and the Hobbit prototype
+Exec=BeBox
+Icon=bebox
+Categories=System;Emulator;
+Terminal=false

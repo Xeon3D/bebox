@@ -1,0 +1,238 @@
+# Builds the packages for Windows, Linux and macOS:
+#
+#   Windows  BeBox-VERSION-windows-x86_64.zip: the Win32 and Qt
+#            applications, bebox-headless and bebox-img, with the DLLs
+#            they need
+#   Linux    BeBox-VERSION-linux-x86_64.tar.gz: the Qt application as an
+#            AppImage, bebox-headless and bebox-img
+#   macOS    BeBox-VERSION-macos-arm64.zip: BeBox.app with Qt and the
+#            libraries inside, bebox-headless and bebox-img
+#
+# Run by hand (Actions > Packages > Run workflow) for the packages as
+# workflow artifacts. Pushing a tag v* also attaches them to a draft
+# release of that tag, to look over and publish by hand.
+
+name: Packages
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  version:
+    name: Version
+    runs-on: ubuntu-latest
+    outputs:
+      name: ${{ steps.version.outputs.name }}
+    steps:
+      - id: version
+        run: |
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            echo "name=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
+          else
+            echo "name=main-${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
+          fi
+
+  windows:
+    name: Windows
+    needs: version
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: msys2 {0}
+    env:
+      PACKAGE: BeBox-${{ needs.version.outputs.name }}-windows-x86_64
+    steps:
+      - uses: actions/checkout@v6
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: false
+          install: zip
+          pacboy: >-
+            gcc:p cmake:p ninja:p pkgconf:p zlib:p libslirp:p
+            qt6-base:p qt6-multimedia:p SDL2:p
+      - name: Configure
+        run: cmake -G Ninja -B build -DCMAKE_BUILD_TYPE=Release
+      - name: Build
+        run: cmake --build build
+      - name: Package
+        run: |
+          mkdir -p "$PACKAGE"
+          cp build/src/win32/BeBox.exe build/src/qt/BeBoxQt.exe \
+            build/bebox-headless.exe build/bebox-img.exe \
+            README.md LICENSE "$PACKAGE"/
+          # QAudioSink is in Qt6Multimedia itself: the ffmpeg plugin is
+          # only for media playback and would add 130 MB of codecs
+          windeployqt6 --release --no-translations \
+            --no-system-d3d-compiler --no-opengl-sw \
+            --skip-plugin-types tls,networkinformation,generic,imageformats \
+            --exclude-plugins ffmpegmediaplugin "$PACKAGE"/BeBoxQt.exe
+          # the MSYS2 DLLs that Qt, the plugins and the tools load, and
+          # the ones those load in turn
+          for pass in 1 2 3; do
+            find "$PACKAGE" -name '*.exe' -o -name '*.dll' |
+              while read -r f; do ldd "$f"; done |
+              awk '/\/ucrt64\// { print $3 }' | sort -u |
+              while read -r dll; do cp -n "$dll" "$PACKAGE"/; done
+          done
+          zip -9qr "$PACKAGE.zip" "$PACKAGE"
+      - name: Check the package
+        shell: pwsh
+        run: |
+          Expand-Archive "$env:PACKAGE.zip" check
+          $env:PATH = "C:\Windows\system32;C:\Windows"
+          & "check\$env:PACKAGE\bebox-img.exe" create check\disk.img 1M
+          if ($LASTEXITCODE) { exit 1 }
+          foreach ($app in 'BeBox.exe', 'BeBoxQt.exe') {
+            $p = Start-Process "check\$env:PACKAGE\$app" -PassThru
+            Start-Sleep 5
+            if ($p.HasExited) { throw "$app exited: $($p.ExitCode)" }
+            Stop-Process -Id $p.Id
+          }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.PACKAGE }}
+          path: ${{ env.PACKAGE }}.zip
+
+  linux:
+    name: Linux
+    needs: version
+    # the oldest runner, for the oldest glibc the package will run on
+    runs-on: ubuntu-24.04
+    env:
+      PACKAGE: BeBox-${{ needs.version.outputs.name }}-linux-x86_64
+    steps:
+      - uses: actions/checkout@v6
+      - name: Install packages
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq cmake ninja-build g++ pkg-config \
+            zlib1g-dev libslirp-dev libsdl2-dev libpulse-dev \
+            libgl1-mesa-dev libxkbcommon-dev libxkbcommon-x11-0 \
+            libxcb-cursor0 libxcb-icccm4 libxcb-image0 libxcb-keysyms1 \
+            libxcb-randr0 libxcb-render-util0 libxcb-shape0 \
+            libxcb-xinerama0 libxcb-xkb1 libfuse2
+      # Ubuntu 24.04 has Qt 6.4; BeBox needs 6.5
+      - uses: jurplel/install-qt-action@v4
+        with:
+          version: '6.8.3'
+          modules: qtmultimedia
+          cache: true
+      - name: Configure
+        run: >-
+          cmake -G Ninja -B build -DCMAKE_BUILD_TYPE=Release
+          -DCMAKE_PREFIX_PATH="$QT_ROOT_DIR"
+      - name: Build
+        run: cmake --build build
+      - name: Package
+        run: |
+          base=https://github.com/linuxdeploy
+          curl -fsSLO $base/linuxdeploy/releases/download/continuous/linuxdeploy-x86_64.AppImage
+          curl -fsSLO $base/linuxdeploy-plugin-qt/releases/download/continuous/linuxdeploy-plugin-qt-x86_64.AppImage
+          chmod +x linuxdeploy*.AppImage
+          export QMAKE="$QT_ROOT_DIR/bin/qmake"
+          export LD_LIBRARY_PATH="$QT_ROOT_DIR/lib"
+          # the ffmpeg plugin is only for media playback
+          export EXCLUDE_LIBS=libffmpegmediaplugin.so
+          export LDAI_OUTPUT="BeBox-${{ needs.version.outputs.name }}-x86_64.AppImage"
+          ./linuxdeploy-x86_64.AppImage --appdir AppDir \
+            --executable build/src/qt/BeBox \
+            --desktop-file packaging/bebox.desktop \
+            --icon-file packaging/bebox.png \
+            --plugin qt --output appimage
+          rm -f AppDir/usr/plugins/multimedia/libffmpegmediaplugin.so
+          mkdir -p "$PACKAGE"
+          mv "$LDAI_OUTPUT" "$PACKAGE"/
+          cp build/bebox-headless build/bebox-img README.md LICENSE "$PACKAGE"/
+          tar czf "$PACKAGE.tar.gz" "$PACKAGE"
+      - name: Check the package
+        run: |
+          mkdir check && tar xzf "$PACKAGE.tar.gz" -C check
+          check/"$PACKAGE"/bebox-img create check/disk.img 1M
+          cd check/"$PACKAGE"
+          QT_QPA_PLATFORM=offscreen timeout 5 ./BeBox-*.AppImage || [ $? = 124 ]
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.PACKAGE }}
+          path: ${{ env.PACKAGE }}.tar.gz
+
+  macos:
+    name: macOS
+    needs: version
+    runs-on: macos-latest
+    env:
+      PACKAGE: BeBox-${{ needs.version.outputs.name }}-macos-arm64
+    steps:
+      - uses: actions/checkout@v6
+      - name: Install packages
+        run: brew install ninja pkg-config libslirp qt sdl2
+      - name: Configure
+        run: >-
+          cmake -G Ninja -B build -DCMAKE_BUILD_TYPE=Release
+          -DCMAKE_PREFIX_PATH="$(brew --prefix qt)"
+      - name: Build
+        run: cmake --build build
+      - name: Package
+        run: |
+          app=build/src/qt/BeBox.app
+          # the application icon
+          mkdir bebox.iconset
+          for size in 16 32 128 256; do
+            sips -z $size $size packaging/bebox.png \
+              --out bebox.iconset/icon_${size}x${size}.png >/dev/null
+          done
+          iconutil -c icns bebox.iconset -o "$app/Contents/Resources/BeBox.icns"
+          plutil -replace CFBundleIconFile -string BeBox "$app/Contents/Info.plist"
+          # the tools in the bundle too, so that macdeployqt gives them
+          # their libraries
+          cp build/bebox-headless build/bebox-img "$app/Contents/MacOS/"
+          "$(brew --prefix qt)/bin/macdeployqt" "$app" \
+            -executable="$app/Contents/MacOS/bebox-headless" \
+            -executable="$app/Contents/MacOS/bebox-img"
+          rm -f "$app/Contents/PlugIns/multimedia/libffmpegmediaplugin.dylib"
+          # not signed with an identity: an ad hoc signature, which
+          # Apple silicon needs to run it at all
+          codesign --force --deep --sign - "$app"
+          mkdir -p "$PACKAGE"
+          ditto "$app" "$PACKAGE/BeBox.app"
+          cp README.md LICENSE "$PACKAGE"/
+          ditto -c -k --keepParent "$PACKAGE" "$PACKAGE.zip"
+      - name: Check the package
+        run: |
+          ditto -x -k "$PACKAGE.zip" check
+          app="check/$PACKAGE/BeBox.app"
+          codesign --verify --deep "$app"
+          # no library may still come from Homebrew
+          ! otool -L "$app"/Contents/MacOS/* \
+            "$app"/Contents/Frameworks/*.dylib | grep /opt/homebrew
+          "$app/Contents/MacOS/bebox-img" create check/disk.img 1M
+          open "$app" && sleep 5 && pgrep -f BeBox.app && pkill -f BeBox.app
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.PACKAGE }}
+          path: ${{ env.PACKAGE }}.zip
+
+  release:
+    name: Draft release
+    if: github.ref_type == 'tag'
+    needs: [windows, linux, macos]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: packages
+          merge-multiple: true
+      - name: Create the draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: >-
+          gh release create "$GITHUB_REF_NAME" packages/*
+          --repo "$GITHUB_REPOSITORY" --draft --title "BeBox ${GITHUB_REF_NAME#v}"
+          --generate-notes
