@@ -5,7 +5,7 @@
 #            they need
 #   Linux    BeBox-VERSION-linux-x86_64.tar.gz: the Qt application as an
 #            AppImage, bebox-headless and bebox-img
-#   macOS    BeBox-VERSION-macos-arm64.zip: BeBox.app with Qt and the
+#   macOS    BeBox-VERSION-macos-ARCH.zip (arm64, x86_64): BeBox.app with Qt and the
 #            libraries inside, bebox-headless and bebox-img
 #
 # Run by hand (Actions > Packages > Run workflow) for the packages as
@@ -94,10 +94,10 @@ jobs:
             if ($p.HasExited) { throw "$app exited: $($p.ExitCode)" }
             Stop-Process -Id $p.Id
           }
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
-          name: ${{ env.PACKAGE }}
           path: ${{ env.PACKAGE }}.zip
+          archive: false
 
   linux:
     name: Linux
@@ -154,19 +154,33 @@ jobs:
         run: |
           mkdir check && tar xzf "$PACKAGE.tar.gz" -C check
           check/"$PACKAGE"/bebox-img create check/disk.img 1M
+          sudo apt-get install -y -qq xvfb
           cd check/"$PACKAGE"
-          QT_QPA_PLATFORM=offscreen timeout 5 ./BeBox-*.AppImage || [ $? = 124 ]
-      - uses: actions/upload-artifact@v4
+          # the AppImage has the xcb platform plugin only: an X server.
+          # Still running when the timeout stops it (124) is a pass.
+          status=0
+          xvfb-run -a timeout 5 ./BeBox-*.AppImage || status=$?
+          echo "exit status $status"
+          [ "$status" = 124 ]
+      - uses: actions/upload-artifact@v7
         with:
-          name: ${{ env.PACKAGE }}
           path: ${{ env.PACKAGE }}.tar.gz
+          archive: false
 
   macos:
-    name: macOS
+    name: macOS (${{ matrix.arch }})
     needs: version
-    runs-on: macos-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: arm64
+            runner: macos-latest
+          - arch: x86_64
+            runner: macos-15-intel
+    runs-on: ${{ matrix.runner }}
     env:
-      PACKAGE: BeBox-${{ needs.version.outputs.name }}-macos-arm64
+      PACKAGE: BeBox-${{ needs.version.outputs.name }}-macos-${{ matrix.arch }}
     steps:
       - uses: actions/checkout@v6
       - name: Install packages
@@ -209,13 +223,13 @@ jobs:
           codesign --verify --deep "$app"
           # no library may still come from Homebrew
           ! otool -L "$app"/Contents/MacOS/* \
-            "$app"/Contents/Frameworks/*.dylib | grep /opt/homebrew
+            "$app"/Contents/Frameworks/*.dylib | grep "$(brew --prefix)/"
           "$app/Contents/MacOS/bebox-img" create check/disk.img 1M
           open "$app" && sleep 5 && pgrep -f BeBox.app && pkill -f BeBox.app
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
-          name: ${{ env.PACKAGE }}
           path: ${{ env.PACKAGE }}.zip
+          archive: false
 
   release:
     name: Draft release
@@ -225,7 +239,7 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           path: packages
           merge-multiple: true
